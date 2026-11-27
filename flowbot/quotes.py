@@ -3,6 +3,7 @@
 Sources (FLOWBOT_QUOTES):
   file   STATE/quotes.json  {"US.MU261019C935000": {"bid": 12.4, "ask": 12.6}, ...}
          keys may be Futu codes (US.<TICKER><YYMMDD><C|P><strike*1000>) or OCC symbols (MU261019C00935000)
+  ibkr   Interactive Brokers Client Portal Gateway (see ibkr.py)
   futu   local Futu OpenD snapshot via a worker running in the futu-api venv
 """
 from __future__ import annotations
@@ -14,7 +15,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 
-from . import config
+from . import config, ibkr
 
 _WORKER = r'''
 import json, sys
@@ -103,7 +104,7 @@ def futu_snapshot(codes: list[str], timeout: int = 60) -> dict[str, dict]:
     return data["q"]
 
 
-SOURCES = {"file": file_snapshot, "futu": futu_snapshot}
+SOURCES = {"file": file_snapshot, "ibkr": ibkr.snapshot_quotes, "futu": futu_snapshot}
 
 
 def snapshot(codes: list[str]) -> dict[str, dict]:

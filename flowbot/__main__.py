@@ -4,6 +4,7 @@
   python3 -m flowbot loop [--interval 90]             continuous intraday loop
   python3 -m flowbot report                           equity, positions, win rate, gate attribution
   python3 -m flowbot replay MSGS.json                 offline hard-filter funnel on a message dump
+  python3 -m flowbot quote MU C 650 2026-12-18        fetch one live quote through the configured source
   python3 -m flowbot anchor [--since YYYY-MM-DD]      ANCHOR (trend / exec / permission) cross-tab
   python3 -m flowbot.f1_shadow [--since YYYY-MM-DD]   F1 shadow ledger vs main ledger
 """
@@ -17,7 +18,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, engine, f1_shadow, feed, strategy
+from . import config, engine, f1_shadow, feed, quotes, strategy
 from .paper import Ledger
 
 
@@ -109,6 +110,20 @@ def cmd_replay(cfg: dict, msgs_path: str) -> str:
     return "\n".join(out)
 
 
+def cmd_quote(ticker: str, right: str, strike: float, expiry: str) -> str:
+    code = quotes.option_code(ticker.upper(), right.upper(), strike, expiry)
+    try:
+        q = quotes.snapshot([code]).get(code)
+    except Exception as e:
+        return f"{code}: 无报价 (source={config.QUOTE_SOURCE}) — {type(e).__name__}: {e}"
+    if not q:
+        return f"{code}: 无报价 (source={config.QUOTE_SOURCE})"
+    extra = {k: v for k, v in q.items() if k not in ("bid", "ask", "last") and v is not None}
+    sp = quotes.spread_pct(q)
+    return (f"{code}  bid {q.get('bid')}  ask {q.get('ask')}  last {q.get('last')}  "
+            f"spread {sp:.1%}  source={config.QUOTE_SOURCE}  {extra}") if sp is not None else f"{code}  {q}  source={config.QUOTE_SOURCE}"
+
+
 def _parse_now(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -130,6 +145,8 @@ def main(argv=None):
     an.add_argument("--since", default="2000-01-01")
     rp = sub.add_parser("replay")
     rp.add_argument("msgs")
+    qp = sub.add_parser("quote")
+    qp.add_argument("ticker"); qp.add_argument("right", choices=["C", "P", "c", "p"]); qp.add_argument("strike", type=float); qp.add_argument("expiry")
     args = ap.parse_args(argv)
     cfg = config.load(args.config)
     sd = config.STATE_DIR
@@ -142,6 +159,8 @@ def main(argv=None):
         print(cmd_anchor(sd, args.since))
     elif args.cmd == "replay":
         print(cmd_replay(cfg, args.msgs))
+    elif args.cmd == "quote":
+        print(cmd_quote(args.ticker, args.right, args.strike, args.expiry))
     elif args.cmd == "loop":
         interval = max(60, args.interval)
         while True:

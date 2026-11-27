@@ -5,9 +5,11 @@ offline (file-based sources, the default) or against live local gateways:
 
   FLOWBOT_STATE     state directory (ledger, decisions, caches)      default ~/.local/state/flowbot
   FLOWBOT_FEED      alert source   file | discord-cli                default file  (STATE/inbox/*.json)
-  FLOWBOT_QUOTES    quote source   file | futu                       default file  (STATE/quotes.json)
+  FLOWBOT_QUOTES    quote source   file | ibkr | futu                default file  (STATE/quotes.json)
   FLOWBOT_HEATMAP   GEX source     file | yhs                        default file  (STATE/heatmap/<TICKER>.json)
-  FLOWBOT_BARS      daily bars     file | yhs                        default file  (STATE/daily_bars/<TICKER>.json)
+  FLOWBOT_BARS      daily bars     file | ibkr | yhs                 default file  (STATE/daily_bars/<TICKER>.json)
+  IBKR_BASE_URL     Client Portal Gateway REST root                  default https://localhost:5000/v1/api
+  IBKR_VERIFY_SSL   verify the gateway's TLS cert (1/0)              default 0 (gateway uses a self-signed cert)
 """
 from __future__ import annotations
 
@@ -25,6 +27,8 @@ HEATMAP_SOURCE = os.environ.get("FLOWBOT_HEATMAP", "file")
 BARS_SOURCE = os.environ.get("FLOWBOT_BARS", "file")
 
 # Optional live backends (only used when the corresponding *_SOURCE is switched away from "file").
+IBKR_BASE_URL = os.environ.get("IBKR_BASE_URL", "https://localhost:5000/v1/api")
+IBKR_VERIFY_SSL = os.environ.get("IBKR_VERIFY_SSL", "0") not in ("0", "", "false", "no")
 GEX_CLIENT_DIR = Path(os.environ.get("GEX_CLIENT_DIR", HOME / "gex-api-client"))
 DISCORD_CLI = Path(os.environ.get("DISCORD_CLI", HOME / ".local/bin/discord-cli"))
 FUTU_PY = Path(os.environ.get("FUTU_PY", HOME / ".venvs/futu-api/bin/python"))

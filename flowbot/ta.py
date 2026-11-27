@@ -2,6 +2,7 @@
 
 Sources (FLOWBOT_BARS):
   file   STATE/daily_bars/<TICKER>.json  -> [{"date": "2026-10-14", "c": 910.0}, ...]
+  ibkr   IBKR Client Portal Gateway /iserver/marketdata/history, cached per day under STATE/daily_bars/<day>/
   yhs    GEX_CLIENT_DIR/yhs_bars.fetch_bars(client, ticker), cached per day under STATE/daily_bars/<day>/
 """
 from __future__ import annotations
@@ -11,7 +12,7 @@ import sys
 from datetime import date
 from pathlib import Path
 
-from . import config
+from . import config, ibkr
 
 
 def daily_bars(ticker: str, cache_dir: Path, today: date) -> list[dict]:
@@ -23,10 +24,13 @@ def daily_bars(ticker: str, cache_dir: Path, today: date) -> list[dict]:
     p = cache_dir / today.isoformat() / f"{ticker}.json"
     if p.exists():
         return json.loads(p.read_text())
-    sys.path.insert(0, str(config.GEX_CLIENT_DIR))
-    import yhs_bars  # type: ignore
-    import yhs_client  # type: ignore
-    bars = yhs_bars.fetch_bars(yhs_client.Client(), ticker)
+    if config.BARS_SOURCE == "ibkr":
+        bars = ibkr.daily_bars(ticker)
+    else:
+        sys.path.insert(0, str(config.GEX_CLIENT_DIR))
+        import yhs_bars  # type: ignore
+        import yhs_client  # type: ignore
+        bars = yhs_bars.fetch_bars(yhs_client.Client(), ticker)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(bars))
     return bars

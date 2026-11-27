@@ -69,7 +69,7 @@ F1 标签 = 实时 ask 低于告警 AVG。
 ## 快速开始
 
 ```bash
-# 1. 单元测试（31 个，纯标准库）
+# 1. 单元测试（39 个，纯标准库）
 python3 -m unittest discover -s tests -v
 
 # 2. 离线端到端演示：8 条告警 -> 5 层漏斗 -> 2 笔开仓 -> 硬止损 + 追踪止盈 -> 报表 / ANCHOR / F1
@@ -100,6 +100,7 @@ python3 -m flowbot report                                             # 净值 /
 python3 -m flowbot anchor --since 2026-10-01                          # ANCHOR 三列交叉表
 python3 -m flowbot replay examples/state/inbox/2026-10-15.json        # 离线回放消息 JSON，看硬筛选漏斗通过率
 python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影子账本 vs 主账本
+python3 -m flowbot quote MU C 650 2026-12-18                          # 用当前配置的数据源拉一张合约的实时盘口
 ```
 
 `--now` 用于确定性回放（无时区偏移时按 ET 解释）；`--force` 允许在非交易时段评估。
@@ -112,9 +113,11 @@ python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影�
 |---|---|---|---|
 | `FLOWBOT_STATE` | 路径 | `~/.local/state/flowbot` | 状态目录（账本、决策日志、缓存、`config.json`） |
 | `FLOWBOT_FEED` | `file` / `discord-cli` | `file` | `file`：读 `STATE/inbox/*.json`（Discord 导出格式的消息或消息列表） |
-| `FLOWBOT_QUOTES` | `file` / `futu` | `file` | `file`：读 `STATE/quotes.json`；`futu`：本地 Futu OpenD（需 `FUTU_PY` 指向装了 futu-api 的解释器） |
+| `FLOWBOT_QUOTES` | `file` / `ibkr` / `futu` | `file` | `file`：读 `STATE/quotes.json`；`ibkr`：IBKR Client Portal Gateway 实时盘口（见下节）；`futu`：本地 Futu OpenD（需 `FUTU_PY` 指向装了 futu-api 的解释器） |
 | `FLOWBOT_HEATMAP` | `file` / `yhs` | `file` | `file`：读 `STATE/heatmap/<TICKER>.json`；`yhs`：`GEX_CLIENT_DIR` 中的 `yhs_client` |
-| `FLOWBOT_BARS` | `file` / `yhs` | `file` | `file`：读 `STATE/daily_bars/<TICKER>.json` |
+| `FLOWBOT_BARS` | `file` / `ibkr` / `yhs` | `file` | `file`：读 `STATE/daily_bars/<TICKER>.json`；`ibkr`：IBKR 日线历史（按天缓存） |
+| `IBKR_BASE_URL` | URL | `https://localhost:5000/v1/api` | Client Portal Gateway 的 REST 根路径 |
+| `IBKR_VERIFY_SSL` | `0` / `1` | `0` | 网关用自签名证书，默认不校验 |
 
 文件格式见 `examples/`：
 
@@ -129,6 +132,35 @@ python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影�
 // daily_bars/MU.json
 [{"date": "2026-10-14", "c": 910.0}, ...]
 ```
+
+### 接 IBKR 实时行情（`flowbot/ibkr.py`）
+
+适配器走 Interactive Brokers 官方的 **Client Portal Gateway REST API**，纯标准库 `urllib`，只用到
+`/iserver/secdef/*`（合约解析）、`/iserver/marketdata/snapshot`（bid / ask / last）、`/iserver/marketdata/history`（日线）
+与 `/iserver/auth/status`，**没有任何下单端点**。
+
+1. 下载并启动 Client Portal Gateway（[IBKR 文档](https://www.interactivebrokers.com/campus/ibkr-api-page/cpapi-v1/)）：
+
+   ```bash
+   cd clientportal.gw && bin/run.sh root/conf.yaml
+   ```
+
+2. 浏览器打开 `https://localhost:5000` 用 IBKR 账号登录（每日需重新登录一次；模拟盘账号也可以）。
+3. 验证连通性，再切换数据源：
+
+   ```bash
+   export FLOWBOT_QUOTES=ibkr FLOWBOT_BARS=ibkr
+   python3 -m flowbot quote MU C 650 2026-12-18
+   python3 -m flowbot run-once
+   ```
+
+实现细节：
+* 告警合约 `MU 650 C 2026-12-18` → `/secdef/search` 找到标的 conid → `/secdef/info?month=DEC26&strike=650&right=C` 按 `maturityDate` 精确匹配期权 conid；
+  结果缓存在 `STATE/ibkr_conids.json`，循环运行时只打快照端点。
+* IBKR 快照首次请求只建立订阅、可能没有价格，适配器会自动重试补齐；价格字符串前缀（`C` 收盘价、`H` 停牌）会被剥离。
+* 解析不到的合约会被跳过并在 `decisions.jsonl` 中记为 `无报价`，不会拖垮整批。
+* 返回的 `availability` 字段标注行情等级（`R` 实时 / `D` 延迟 / `Z` 冻结）；盘后与半天市收盘后 IBKR 返回 FROZEN 盘口，引擎本身只在交易时段评估。
+* 实时期权行情需要账户有 OPRA 等相应的市场数据订阅，否则为延迟行情。
 
 策略参数全部在 `flowbot/config.py::DEFAULTS`，可用 `STATE/config.json` 或 `--config` 按层级覆盖，例如：
 
@@ -163,13 +195,16 @@ flowbot/
 ├── ta.py            # 日线风格打分（严格只用昨日及以前收盘价）
 ├── paper.py         # 模拟账本（ledger.json & events.jsonl）
 ├── feed.py          # 告警解析、inbox / discord-cli 读取器、水位线去重
-├── quotes.py        # 只读盘口适配器（file / Futu OpenD）、OCC 编码
+├── quotes.py        # 只读盘口适配器（file / IBKR / Futu OpenD）、OCC 编码
+├── ibkr.py          # IBKR Client Portal Gateway REST 适配器（合约解析缓存、快照、日线）
 └── market_days.py   # NYSE 交易日历、半天市强平截断
 examples/
 ├── demo.sh          # 离线端到端演示
 ├── quotes_t0/1/2.json
 └── state/           # inbox / heatmap / daily_bars / config.json 示例
-tests/test_flowbot.py
+tests/
+├── test_flowbot.py  # 策略 / 引擎 / 离线端到端
+└── test_ibkr.py     # IBKR 适配器（本地 mock 网关）
 ```
 
 ## License

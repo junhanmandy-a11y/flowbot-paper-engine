@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+.DS_Store
+venv/
+.venv/
+state/
+examples/state/ledger.json
+examples/state/events.jsonl
+examples/state/decisions.jsonl
+examples/state/alerts.jsonl
+examples/state/feed_watermark.json
+examples/state/f1_shadow/
+examples/state/hm_snapshots/

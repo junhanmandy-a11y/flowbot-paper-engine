@@ -1,0 +1,153 @@
+"""Flowbot CLI (paper trading only; there is no broker order path in this package).
+
+  python3 -m flowbot run-once [--force] [--now ISO]   one ingest -> decide -> mark cycle
+  python3 -m flowbot loop [--interval 90]             continuous intraday loop
+  python3 -m flowbot report                           equity, positions, win rate, gate attribution
+  python3 -m flowbot replay MSGS.json                 offline hard-filter funnel on a message dump
+  python3 -m flowbot anchor [--since YYYY-MM-DD]      ANCHOR (trend / exec / permission) cross-tab
+  python3 -m flowbot.f1_shadow [--since YYYY-MM-DD]   F1 shadow ledger vs main ledger
+"""
+from __future__ import annotations
+
+import argparse
+import collections
+import json
+import statistics as st
+import time
+from datetime import datetime, timezone
+from pathlib import Path
+
+from . import config, engine, f1_shadow, feed, strategy
+from .paper import Ledger
+
+
+def _jsonl(p: Path) -> list[dict]:
+    return [json.loads(l) for l in p.read_text(encoding="utf-8").splitlines() if l.strip()] if p.exists() else []
+
+
+def brief(r: dict) -> str:
+    out = [f'{r["now_et"]}  RTH={r["rth"]}  NewAlerts={r["new_alerts"]}  Open={r["open"]}  '
+           f'Cash=${r["cash"]:,.0f}  Equity=${r["equity"]:,.0f}']
+    if r.get("error"):
+        out.append(f'  ERROR {r["error"]}')
+    for d in r["decisions"]:
+        hm = (d.get("heatmap") or {}).get("label") or "no-heatmap"
+        tag = f'{d.get("trend_state") or "-"}/{d["exec_state"]}/{d.get("permission") or "-"}'
+        if d["action"] == "OPEN":
+            out.append(f'  OPEN  {d["key"]} {d["qty"]}x @ {d["price"]}  (alert AVG {d["avg"]}, ${d["premium"] / 1e3:.0f}K) | {hm} | {tag}')
+        elif d["stage"] != "filter":
+            out.append(f'  skip  {d["key"]}  [{d["stage"]}] {d["reason"]} | {hm} | {tag}')
+    nf = collections.Counter(d["reason"] for d in r["decisions"] if d["stage"] == "filter")
+    if nf:
+        out.append("  Filtered out: " + ", ".join(f"{k}×{v}" for k, v in nf.most_common()))
+    for c in r["closed"]:
+        out.append(f'  CLOSE {c["key"]} @ {c["exit"]}  {c["ret"]:+.1%}  ${c["pnl"]:+,.0f}  {c["reason"]}')
+    f1 = r.get("f1_shadow") or {}
+    if f1.get("open") or f1.get("closed"):
+        out.append(f'  F1 shadow: open {f1.get("open", 0)}, closed now {len(f1.get("closed") or [])}')
+    return "\n".join(out)
+
+
+def cmd_report(cfg: dict, sd: Path) -> str:
+    lg = Ledger(sd, cfg["portfolio"]["starting_cash"])
+    eq, start = lg.equity(), lg.d["starting_cash"]
+    out = [f'Equity (last bid) ${eq:,.0f}  Start ${start:,.0f}  ({eq / start - 1:+.1%})  Cash ${lg.d["cash"]:,.0f}']
+    for p in lg.open:
+        out.append(f'  OPEN {p["key"]} {p["qty"]}x  entry {p["entry"]}  mark {p["last_mark"]}  peak {p["peak"]}  '
+                   f'{p["last_mark"] / p["entry"] - 1:+.1%} | {p.get("heatmap") or ""}')
+    c = lg.closed
+    if c:
+        w = [x for x in c if x["ret"] > 0]
+        l = [x for x in c if x["ret"] <= 0]
+        avg_w = st.mean(x["ret"] for x in w) if w else 0.0
+        avg_l = st.mean(x["ret"] for x in l) if l else 0.0
+        pf = (sum(x["pnl"] for x in w) / abs(sum(x["pnl"] for x in l))) if l and sum(x["pnl"] for x in l) else float("inf")
+        out.append(f'Closed {len(c)}  WinRate {len(w) / len(c):.0%}  PnL ${sum(x["pnl"] for x in c):+,.0f}  '
+                   f'AvgWin {avg_w:+.0%}  AvgLoss {avg_l:+.0%}  ProfitFactor {pf:.2f}')
+        out.append(f'  Exit reasons: {dict(collections.Counter(x["reason"] for x in c))}')
+    d = _jsonl(sd / "decisions.jsonl")
+    if d:
+        out.append(f'Decisions {len(d)}: {dict(collections.Counter(x["stage"] for x in d))}')
+        out.append(f'  Top rejections: {collections.Counter(x["reason"] for x in d if x["action"] == "REJECT").most_common(8)}')
+        hm = collections.Counter((x.get("heatmap") or {}).get("structure") or "n/a" for x in d if x["stage"] != "filter")
+        if hm:
+            out.append(f'  GEX structure (post-filter): {dict(hm)}')
+    return "\n".join(out)
+
+
+def cmd_anchor(sd: Path, since: str) -> str:
+    d = [x for x in _jsonl(sd / "decisions.jsonl") if x["ts"][:10] >= since and x.get("exec_state")]
+    if not d:
+        return "No decisions."
+    out = [f"ANCHOR cross-tab since {since} ({len(d)} decisions)"]
+    tab = collections.Counter((x.get("trend_state") or "-", x["exec_state"], x.get("permission") or "-") for x in d)
+    for (t, e, p), n in sorted(tab.items(), key=lambda kv: -kv[1]):
+        out.append(f"  {t:8} {e:11} {p:8} {n:4}")
+    al = collections.Counter(("aligned" if x.get("aligned") else "not-aligned") for x in d if x["exec_state"] == "CONFIRMED")
+    if al:
+        out.append(f"  Filled trades trend alignment: {dict(al)}")
+    return "\n".join(out)
+
+
+def cmd_replay(cfg: dict, msgs_path: str) -> str:
+    msgs = json.loads(Path(msgs_path).read_text(encoding="utf-8"))
+    alerts = sorted((a for m in msgs for a in feed.parse_message(m)), key=lambda a: a["ts_et"])
+    seen, passed, reasons = set(), [], collections.Counter()
+    for a in alerts:
+        k = feed.contract_key(a)
+        if k in seen:
+            reasons["同合约重复"] += 1
+            continue
+        seen.add(k)
+        why = strategy.hard_filter(a, cfg["filter"])
+        (reasons.update([why]) if why else passed.append(a))
+    if not alerts:
+        return "No valid alerts found in file."
+    out = [f"Alerts {len(alerts)} -> passed hard filter {len(passed)} ({alerts[0]['ts_et'][:10]} -> {alerts[-1]['ts_et'][:10]})",
+           f"  Rejections: {reasons.most_common()}"]
+    out += [f'  PASS {feed.contract_key(a)}  ${a["premium_usd"] / 1e3:.0f}K AVG {a["avg_price"]} {a["dte"]}DTE  @{a["ts_et"][11:16]}' for a in passed]
+    return "\n".join(out)
+
+
+def _parse_now(s: str | None) -> datetime | None:
+    if not s:
+        return None
+    dt = datetime.fromisoformat(s)
+    return dt if dt.tzinfo else dt.replace(tzinfo=engine.ET)
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(prog="flowbot", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--config", help="config.json overriding DEFAULTS (default: STATE/config.json)")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    r1 = sub.add_parser("run-once")
+    r1.add_argument("--force", action="store_true", help="evaluate even outside RTH")
+    r1.add_argument("--now", help="pretend it is this ISO time (ET if no offset) — deterministic replays")
+    lp = sub.add_parser("loop")
+    lp.add_argument("--interval", type=int, default=90)
+    sub.add_parser("report")
+    an = sub.add_parser("anchor")
+    an.add_argument("--since", default="2000-01-01")
+    rp = sub.add_parser("replay")
+    rp.add_argument("msgs")
+    args = ap.parse_args(argv)
+    cfg = config.load(args.config)
+    sd = config.STATE_DIR
+
+    if args.cmd == "run-once":
+        print(brief(engine.run_once(cfg, sd, now=_parse_now(args.now), force=args.force)))
+    elif args.cmd == "report":
+        print(cmd_report(cfg, sd))
+    elif args.cmd == "anchor":
+        print(cmd_anchor(sd, args.since))
+    elif args.cmd == "replay":
+        print(cmd_replay(cfg, args.msgs))
+    elif args.cmd == "loop":
+        interval = max(60, args.interval)
+        while True:
+            print(brief(engine.run_once(cfg, sd)), flush=True)
+            time.sleep(interval)
+
+
+if __name__ == "__main__":
+    main()

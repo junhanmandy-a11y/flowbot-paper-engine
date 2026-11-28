@@ -6,6 +6,7 @@
   python3 -m flowbot replay MSGS.json                 offline hard-filter funnel on a message dump
   python3 -m flowbot quote MU C 650 2026-12-18        fetch one live quote through the configured source
   python3 -m flowbot web [--host H] [--port 8787]      local web dashboard
+  python3 -m flowbot gex MU [--expiry 2026-12-18]     build / show the dealer GEX heatmap for a ticker
   python3 -m flowbot anchor [--since YYYY-MM-DD]      ANCHOR (trend / exec / permission) cross-tab
   python3 -m flowbot.f1_shadow [--since YYYY-MM-DD]   F1 shadow ledger vs main ledger
 """
@@ -19,7 +20,7 @@ import time
 from datetime import datetime, timezone
 from pathlib import Path
 
-from . import config, engine, f1_shadow, feed, quotes, strategy
+from . import config, engine, f1_shadow, feed, heatmap, quotes, strategy
 from .paper import Ledger
 
 
@@ -125,6 +126,30 @@ def cmd_quote(ticker: str, right: str, strike: float, expiry: str) -> str:
             f"spread {sp:.1%}  source={config.QUOTE_SOURCE}  {extra}") if sp is not None else f"{code}  {q}  source={config.QUOTE_SOURCE}"
 
 
+def cmd_gex(cfg: dict, sd: Path, ticker: str, expiry: str | None, right: str, strike: float | None, fresh: bool) -> str:
+    h = cfg["heatmap"]
+    try:
+        snap = heatmap.fetch_snapshot(ticker.upper(), sd / "heatmap", 0 if fresh else h["cache_sec"], expiry=expiry, opts=h.get("ibkr"))
+    except Exception as e:
+        return f"{ticker}: heatmap 不可用 (source={config.HEATMAP_SOURCE}) — {type(e).__name__}: {e}"
+    cells = snap.get("cells") or []
+    out = [f'{snap.get("ticker", ticker)}  spot {snap.get("spot")}  generated {snap.get("generated_at")}  source={snap.get("source") or config.HEATMAP_SOURCE}'
+           f'  cells {len(cells)}  expirations {", ".join(snap.get("expirations") or sorted({c.get("expiration") for c in cells if c.get("expiration")}))}']
+    exp = expiry or (max((c.get("expiration") or "") for c in cells) if cells else None)
+    agg = heatmap.per_strike(cells, exp)
+    spot = snap.get("spot") or 0
+    if agg and spot:
+        f = heatmap.features(snap, right=right, strike=strike or spot, expiry=exp, window_pct=h["window_pct"], thick_ratio=h["thick_ratio"], spring_pct=h["spring_pct"])
+        out.append(f'  {right} @ {strike or spot:g} (expiries <= {exp}): {f.get("label") or f.get("reason")}  score {f.get("score")}  path_ratio {f.get("path_ratio")}')
+        rows = sorted(agg.items(), key=lambda kv: -abs(kv[1]))[:12]
+        top = max(abs(v) for _, v in rows) or 1
+        out.append("  strike        net dealer GEX ($/1%)   side")
+        for k, v in sorted(rows):
+            bar = "█" * max(1, int(abs(v) / top * 24))
+            out.append(f'  {k:>8g}  {v:>+16,.0f}  {"上" if k > spot else "下"}  {bar}')
+    return "\n".join(out)
+
+
 def _parse_now(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -149,6 +174,9 @@ def main(argv=None):
     wp = sub.add_parser("web")
     wp.add_argument("--host", default="127.0.0.1")
     wp.add_argument("--port", type=int, default=8787)
+    gp = sub.add_parser("gex")
+    gp.add_argument("ticker"); gp.add_argument("--expiry"); gp.add_argument("--right", default="C", choices=["C", "P"])
+    gp.add_argument("--strike", type=float); gp.add_argument("--fresh", action="store_true", help="ignore the cache")
     qp = sub.add_parser("quote")
     qp.add_argument("ticker"); qp.add_argument("right", choices=["C", "P", "c", "p"]); qp.add_argument("strike", type=float); qp.add_argument("expiry")
     args = ap.parse_args(argv)
@@ -165,6 +193,8 @@ def main(argv=None):
         print(cmd_replay(cfg, args.msgs))
     elif args.cmd == "quote":
         print(cmd_quote(args.ticker, args.right, args.strike, args.expiry))
+    elif args.cmd == "gex":
+        print(cmd_gex(cfg, sd, args.ticker, args.expiry, args.right, args.strike, args.fresh))
     elif args.cmd == "web":
         from . import web
         web.main(cfg, sd, args.host, args.port)

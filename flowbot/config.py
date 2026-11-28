@@ -6,7 +6,7 @@ offline (file-based sources, the default) or against live local gateways:
   FLOWBOT_STATE     state directory (ledger, decisions, caches)      default ~/.local/state/flowbot
   FLOWBOT_FEED      alert source   file | discord-cli                default file  (STATE/inbox/*.json)
   FLOWBOT_QUOTES    quote source   file | ibkr | futu                default file  (STATE/quotes.json)
-  FLOWBOT_HEATMAP   GEX source     file | yhs                        default file  (STATE/heatmap/<TICKER>.json)
+  FLOWBOT_HEATMAP   GEX source     file | ibkr | yhs                 default file  (STATE/heatmap/<TICKER>.json)
   FLOWBOT_BARS      daily bars     file | ibkr | yhs                 default file  (STATE/daily_bars/<TICKER>.json)
   IBKR_BASE_URL     Client Portal Gateway REST root                  default https://localhost:5000/v1/api
   IBKR_VERIFY_SSL   verify the gateway's TLS cert (1/0)              default 0 (gateway uses a self-signed cert)
@@ -63,6 +63,12 @@ DEFAULTS = {
         "thick_ratio": 0.40,
         "cache_sec": 600,
         "max_lag_min": 13,           # reject if the snapshot is older than this (live sources only)
+        "ibkr": {                    # FLOWBOT_HEATMAP=ibkr: chain window used to compute dealer GEX
+            "window_pct": 0.25,      # strikes within ±25% of spot
+            "max_strikes": 24,       # nearest N strikes per month (bounds secdef/info calls on a cold cache)
+            "max_expiries": 6,       # nearest N expirations
+            "horizon_days": 45,      # always cover this far out; extended to the alert's expiry when later
+        },
     },
     # ── 3. Execution reality gate ──
     "execution": {

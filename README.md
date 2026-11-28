@@ -69,7 +69,7 @@ F1 标签 = 实时 ask 低于告警 AVG。
 ## 快速开始
 
 ```bash
-# 1. 单元测试（44 个，纯标准库）
+# 1. 单元测试（49 个，纯标准库）
 python3 -m unittest discover -s tests -v
 
 # 2. 离线端到端演示：8 条告警 -> 5 层漏斗 -> 2 笔开仓 -> 硬止损 + 追踪止盈 -> 报表 / ANCHOR / F1
@@ -123,6 +123,7 @@ python3 -m flowbot replay examples/state/inbox/2026-10-15.json        # 离线�
 python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影子账本 vs 主账本
 python3 -m flowbot quote MU C 650 2026-12-18                          # 用当前配置的数据源拉一张合约的实时盘口
 python3 -m flowbot web --port 8787                                    # 本地 Web 面板
+python3 -m flowbot gex MU --expiry 2026-12-18                        # 构建 / 查看某标的的 Dealer GEX 热力图
 ```
 
 `--now` 用于确定性回放（无时区偏移时按 ET 解释）；`--force` 允许在非交易时段评估。
@@ -136,7 +137,7 @@ python3 -m flowbot web --port 8787                                    # 本地 W
 | `FLOWBOT_STATE` | 路径 | `~/.local/state/flowbot` | 状态目录（账本、决策日志、缓存、`config.json`） |
 | `FLOWBOT_FEED` | `file` / `discord-cli` | `file` | `file`：读 `STATE/inbox/*.json`（Discord 导出格式的消息或消息列表） |
 | `FLOWBOT_QUOTES` | `file` / `ibkr` / `futu` | `file` | `file`：读 `STATE/quotes.json`；`ibkr`：IBKR Client Portal Gateway 实时盘口（见下节）；`futu`：本地 Futu OpenD（需 `FUTU_PY` 指向装了 futu-api 的解释器） |
-| `FLOWBOT_HEATMAP` | `file` / `yhs` | `file` | `file`：读 `STATE/heatmap/<TICKER>.json`；`yhs`：`GEX_CLIENT_DIR` 中的 `yhs_client` |
+| `FLOWBOT_HEATMAP` | `file` / `ibkr` / `yhs` | `file` | `file`：读 `STATE/heatmap/<TICKER>.json`；`ibkr`：用 IBKR 期权链自算 Dealer GEX（见下节）；`yhs`：`GEX_CLIENT_DIR` 中的 `yhs_client` |
 | `FLOWBOT_BARS` | `file` / `ibkr` / `yhs` | `file` | `file`：读 `STATE/daily_bars/<TICKER>.json`；`ibkr`：IBKR 日线历史（按天缓存） |
 | `IBKR_BASE_URL` | URL | `https://localhost:5000/v1/api` | Client Portal Gateway 的 REST 根路径 |
 | `IBKR_VERIFY_SSL` | `0` / `1` | `0` | 网关用自签名证书，默认不校验 |
@@ -176,6 +177,38 @@ python3 -m flowbot web --port 8787                                    # 本地 W
    python3 -m flowbot run-once
    ```
 
+#### 用 IBKR 期权链自算 Dealer GEX 热力图（`FLOWBOT_HEATMAP=ibkr`）
+
+原作者的 GEX API 未开源，这里改为直接从 IBKR 期权链计算：
+
+1. 标的快照取现价 `spot`（`last`，缺失时取 bid/ask 中值）；
+2. `/secdef/strikes` 列出每个到期月的行权价，保留 `spot ±25%` 内最近的 24 档；
+3. `/secdef/info` 按「月 + 行权价」拿到该月所有到期日、两个方向的合约 conid（结果写入 `ibkr_conids.json`，第二次起不再请求）；
+4. 批量快照取每张合约的 **gamma（7309）与持仓量（7638）**；
+5. 每个格子 `GEX = gamma × OI × 100 × spot² × 1%`，Call 为正、Put 为负（做市商持有多头 Call / 空头 Put 的常规假设），按 `(strike, expiration)` 落成引擎原有的 `cells` 格式。
+
+覆盖范围默认「今天起 45 天内最近 6 个到期日」，遇到到期更晚的告警会自动延伸到该到期日；参数在 `heatmap.ibkr` 下可调。
+快照按 10 分钟帧缓存，与其它来源一致。
+
+```bash
+export FLOWBOT_HEATMAP=ibkr
+python3 -m flowbot gex MU --expiry 2026-12-18 --strike 650      # 打印结构标签、得分与前 12 个 GEX 节点
+```
+
+输出示例（mock 网关）：
+
+```
+MU  spot 645.52  generated 2026-11-28T06:10:11+00:00  source=ibkr-chain  cells 16  expirations 2026-12-18, 2026-12-24
+  C @ 650 (expiries <= 2026-12-18): GEX 无序结构 | 主导墙+上 | 路径厚  score 0  path_ratio 0.5
+  strike        net dealer GEX ($/1%)   side
+       620        +4,978,086  下  ████████████████████████
+       640        +4,978,086  下  ████████████████████████
+       ...
+```
+
+> 字段码 `7309`（gamma）、`7638`（持仓量）、`7089`（期权成交量）取自 Client Portal API 字段表，请在真实网关上用 `flowbot gex` 核对一次输出量级。
+> 冷缓存首次构建一个标的约需 `到期月数 × 24` 次 `/secdef/info` 请求（通常 1–2 分钟），之后只打快照端点。
+
 实现细节：
 * 告警合约 `MU 650 C 2026-12-18` → `/secdef/search` 找到标的 conid → `/secdef/info?month=DEC26&strike=650&right=C` 按 `maturityDate` 精确匹配期权 conid；
   结果缓存在 `STATE/ibkr_conids.json`，循环运行时只打快照端点。
@@ -211,7 +244,7 @@ flowbot/
 ├── config.py        # 5 层漏斗默认参数、数据源选择、环境变量
 ├── engine.py        # 单轮流水线 evaluate() 与盯市出场 mark()
 ├── strategy.py      # 纯函数：硬筛选、执行闸门、仓位、止盈止损、防插针确认
-├── heatmap.py       # GEX 快照获取（file / yhs）、帧对齐缓存、特征打分
+├── heatmap.py       # GEX 快照获取（file / ibkr 自算 / yhs）、帧对齐缓存、特征打分
 ├── hm_labels.py     # 跳板 / 悬崖 / 主导墙 / 路径厚薄 几何分类器
 ├── anchor.py        # ANCHOR 正交状态（趋势 / 执行 / GEX 空间许可）
 ├── f1_shadow.py     # 容量被拒样本外影子账本
@@ -219,7 +252,7 @@ flowbot/
 ├── paper.py         # 模拟账本（ledger.json & events.jsonl）
 ├── feed.py          # 告警解析、inbox / discord-cli 读取器、水位线去重
 ├── quotes.py        # 只读盘口适配器（file / IBKR / Futu OpenD）、OCC 编码
-├── ibkr.py          # IBKR Client Portal Gateway REST 适配器（合约解析缓存、快照、日线）
+├── ibkr.py          # IBKR Client Portal Gateway REST 适配器（合约解析缓存、快照、日线、期权链自算 GEX）
 └── market_days.py   # NYSE 交易日历、半天市强平截断
 examples/
 ├── demo.sh          # 离线端到端演示

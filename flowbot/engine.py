@@ -4,6 +4,7 @@
 Every decision, accepted or rejected at any gate, is appended to decisions.jsonl with its ANCHOR columns."""
 from __future__ import annotations
 
+import inspect
 import json
 import time
 from datetime import datetime, timezone
@@ -29,7 +30,9 @@ def evaluate(alerts: list[dict], cfg: dict, ledger: Ledger, state_dir: Path, now
              *, quote_fn=quotes.snapshot, heatmap_fn=None, bars_fn=None, now_ts: float | None = None) -> list[dict]:
     f, x, h, pf = cfg["filter"], cfg["execution"], cfg["heatmap"], cfg["portfolio"]
     acfg = cfg.get("anchor") or {}
-    heatmap_fn = heatmap_fn or (lambda tk: heatmap.fetch_snapshot(tk, state_dir / "heatmap", h["cache_sec"]))
+    heatmap_fn = heatmap_fn or (lambda tk, expiry=None: heatmap.fetch_snapshot(tk, state_dir / "heatmap", h["cache_sec"],
+                                                                                 expiry=expiry, opts=h.get("ibkr")))
+    hm_two_args = len(inspect.signature(heatmap_fn).parameters) >= 2
     bars_fn = bars_fn or (lambda tk: ta.daily_bars(tk, state_dir / "daily_bars", now_et.date()))
     now_ts = now_ts if now_ts is not None else time.time()
     out, passed, capacity = [], [], []
@@ -59,7 +62,7 @@ def evaluate(alerts: list[dict], cfg: dict, ledger: Ledger, state_dir: Path, now
         hm, snap = None, None
         if h["enabled"]:
             try:
-                snap = heatmap_fn(a["ticker"])
+                snap = heatmap_fn(a["ticker"], a["expiry"]) if hm_two_args else heatmap_fn(a["ticker"])
                 hm = heatmap.features(snap, right=a["right"], strike=a["strike"], expiry=a["expiry"],
                                       window_pct=h["window_pct"], thick_ratio=h["thick_ratio"], spring_pct=h["spring_pct"])
             except Exception as e:

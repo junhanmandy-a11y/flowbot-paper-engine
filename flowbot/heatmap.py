@@ -6,6 +6,7 @@ Snapshot schema used internally:
 
 Sources (FLOWBOT_HEATMAP):
   file   STATE/heatmap/<TICKER>.json in the schema above (or the raw API schema, auto-normalised)
+  ibkr   computed from the IBKR option chain (gamma × open interest per contract, see ibkr.gex_snapshot)
   yhs    pluggable GEX API client found in GEX_CLIENT_DIR (module `yhs_client`, Client().get(path))
 """
 from __future__ import annotations
@@ -17,10 +18,11 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import config
+from . import config, ibkr
 from .hm_labels import label
 
-HM_FETCH_VERSION = "f3-2026-11-27"
+HM_FETCH_VERSION = "f4-2026-11-28"
+IBKR_DEFAULTS = {"window_pct": 0.25, "max_strikes": 24, "max_expiries": 6, "horizon_days": 45}
 FRAME_SEC, GRACE_SEC, RETRY_SEC, LIVE_SEC = 300, 10, 60, 1200
 
 
@@ -77,9 +79,14 @@ def yhs_snapshot(ticker: str) -> dict:
     return normalise(ticker, yhs_client.Client().get(f"/v1/derived/heatmap/{ticker}/snapshot"))
 
 
-def fetch_snapshot(ticker: str, cache_dir: Path, cache_sec: int = 600) -> dict:
+def fetch_snapshot(ticker: str, cache_dir: Path, cache_sec: int = 600, *, expiry: str | None = None,
+                   opts: dict | None = None, source: str | None = None) -> dict:
+    """Return a heatmap snapshot for `ticker`, from the configured source, with frame-aligned caching.
+    `expiry` (the alert's) lets the IBKR builder extend its horizon; a cached IBKR snapshot that does not
+    reach that expiry is rebuilt."""
     cache_dir.mkdir(parents=True, exist_ok=True)
-    if config.HEATMAP_SOURCE == "file":
+    source = source or config.HEATMAP_SOURCE
+    if source == "file":
         return file_snapshot(ticker, cache_dir)
     p = cache_dir / f"{ticker}.json"
     if p.exists():
@@ -91,9 +98,16 @@ def fetch_snapshot(ticker: str, cache_dir: Path, cache_sec: int = 600) -> dict:
         if cached is not None:
             due = next_due(cached.get("generated_at"), now)
             fresh = (now < due or age < RETRY_SEC) if due is not None else age < cache_sec
+            if expiry and cached.get("horizon") and cached["horizon"] < expiry:
+                fresh = False
             if fresh:
                 return cached
-    snap = yhs_snapshot(ticker)
+    if source == "ibkr":
+        o = {**IBKR_DEFAULTS, **(opts or {})}
+        snap = ibkr.gex_snapshot(ticker, expiry=expiry, window_pct=o["window_pct"], max_strikes=o["max_strikes"],
+                                 max_expiries=o["max_expiries"], horizon_days=o["horizon_days"])
+    else:
+        snap = yhs_snapshot(ticker)
     p.write_text(json.dumps(snap))
     day, hms = datetime.now(ZoneInfo("America/New_York")).strftime("%Y-%m-%d %H%M%S").split()
     arch = config.STATE_DIR / "hm_snapshots" / day

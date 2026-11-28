@@ -1,10 +1,16 @@
-"""Read-only option quote adapters. There is deliberately no order placement code anywhere in this package.
+"""Read-only quote adapters (option bid/ask and underlying spot). There is deliberately no order placement
+code anywhere in this package.
 
 Sources (FLOWBOT_QUOTES):
   file   STATE/quotes.json  {"US.MU261019C935000": {"bid": 12.4, "ask": 12.6}, ...}
          keys may be Futu codes (US.<TICKER><YYMMDD><C|P><strike*1000>) or OCC symbols (MU261019C00935000)
   ibkr   Interactive Brokers Client Portal Gateway (see ibkr.py)
   futu   local Futu OpenD snapshot via a worker running in the futu-api venv
+
+Underlying spot (FLOWBOT_SPOT, defaults to FLOWBOT_QUOTES):
+  file   STATE/spots.json  {"MU": 645.52} or {"MU": {"last": 645.52, "bid": 645.0, "ask": 645.59}}
+  ibkr   stock snapshot: last, else bid/ask midpoint
+  futu   US.<TICKER> market snapshot: last, else bid/ask midpoint
 """
 from __future__ import annotations
 
@@ -110,3 +116,40 @@ SOURCES = {"file": file_snapshot, "ibkr": ibkr.snapshot_quotes, "futu": futu_sna
 def snapshot(codes: list[str]) -> dict[str, dict]:
     """Dispatch to the configured read-only quote source."""
     return SOURCES.get(config.QUOTE_SOURCE, file_snapshot)(sorted(set(codes)))
+
+
+# ── underlying spot ───────────────────────────────────────────────────────────────────────────────
+
+def _from_quote(q: dict | None) -> float | None:
+    if not q:
+        return None
+    if q.get("last"):
+        return float(q["last"])
+    m = mid(q)
+    return round(m, 4) if m else None
+
+
+def file_spot(ticker: str, path: Path | None = None) -> float | None:
+    path = path or config.STATE_DIR / "spots.json"
+    if not path.exists():
+        raise RuntimeError(f"spot file not found: {path}")
+    v = json.loads(path.read_text(encoding="utf-8")).get(ticker)
+    if isinstance(v, (int, float)):
+        return float(v)
+    return _from_quote(v if isinstance(v, dict) else None)
+
+
+def ibkr_spot(ticker: str) -> float | None:
+    return ibkr.spot_price(ticker)
+
+
+def futu_spot(ticker: str) -> float | None:
+    return _from_quote(futu_snapshot([f"US.{ticker}"]).get(f"US.{ticker}"))
+
+
+SPOT_SOURCES = {"file": file_spot, "ibkr": ibkr_spot, "futu": futu_spot}
+
+
+def spot(ticker: str) -> float | None:
+    """Underlying spot from the configured read-only source (None when the source has no price)."""
+    return SPOT_SOURCES.get(config.SPOT_SOURCE, file_spot)(ticker)

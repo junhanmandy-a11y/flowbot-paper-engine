@@ -6,6 +6,7 @@ offline (file-based sources, the default) or against live local gateways:
   FLOWBOT_STATE     state directory (ledger, decisions, caches)      default ~/.local/state/flowbot
   FLOWBOT_FEED      alert source   file | discord-cli                default file  (STATE/inbox/*.json)
   FLOWBOT_QUOTES    quote source   file | ibkr | futu                default file  (STATE/quotes.json)
+  FLOWBOT_SPOT      underlying spot file | ibkr | futu               default = FLOWBOT_QUOTES (STATE/spots.json)
   FLOWBOT_HEATMAP   GEX source     file | ibkr | yhs                 default file  (STATE/heatmap/<TICKER>.json)
   FLOWBOT_BARS      daily bars     file | ibkr | yhs                 default file  (STATE/daily_bars/<TICKER>.json)
   IBKR_BASE_URL     Client Portal Gateway REST root                  default https://localhost:5000/v1/api
@@ -23,6 +24,7 @@ STATE_DIR = Path(os.environ.get("FLOWBOT_STATE", HOME / ".local/state/flowbot"))
 
 FEED_SOURCE = os.environ.get("FLOWBOT_FEED", "file")
 QUOTE_SOURCE = os.environ.get("FLOWBOT_QUOTES", "file")
+SPOT_SOURCE = os.environ.get("FLOWBOT_SPOT", QUOTE_SOURCE)      # underlying spot: file | ibkr | futu (defaults to quotes)
 HEATMAP_SOURCE = os.environ.get("FLOWBOT_HEATMAP", "file")
 BARS_SOURCE = os.environ.get("FLOWBOT_BARS", "file")
 

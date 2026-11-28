@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import anchor, f1_shadow, feed, heatmap, market_days, quotes, strategy, ta
+from . import anchor, config, f1_shadow, feed, heatmap, market_days, quotes, strategy, ta
 from .paper import Ledger
 
 ET = ZoneInfo("America/New_York")
@@ -27,7 +27,8 @@ def _log(state_dir: Path, row: dict):
 
 
 def evaluate(alerts: list[dict], cfg: dict, ledger: Ledger, state_dir: Path, now_et: datetime,
-             *, quote_fn=quotes.snapshot, heatmap_fn=None, bars_fn=None, now_ts: float | None = None) -> list[dict]:
+             *, quote_fn=quotes.snapshot, heatmap_fn=None, bars_fn=None, spot_fn=quotes.spot,
+             now_ts: float | None = None) -> list[dict]:
     f, x, h, pf = cfg["filter"], cfg["execution"], cfg["heatmap"], cfg["portfolio"]
     acfg = cfg.get("anchor") or {}
     heatmap_fn = heatmap_fn or (lambda tk, expiry=None: heatmap.fetch_snapshot(tk, state_dir / "heatmap", h["cache_sec"],
@@ -57,19 +58,33 @@ def evaluate(alerts: list[dict], cfg: dict, ledger: Ledger, state_dir: Path, now
         except Exception as e:
             qmap = {"_error": f"{type(e).__name__}: {e}"}
 
+    spot_cache: dict[str, dict] = {}
     for a, key, row in passed:
+        # ── underlying spot: independent quote first, heatmap snapshot's own spot as fallback ──
+        tk = a["ticker"]
+        if tk not in spot_cache:
+            try:
+                v = spot_fn(tk) if spot_fn else None
+                spot_cache[tk] = {"value": v, "source": config.SPOT_SOURCE} if v else {"value": None, "source": None, "reason": "无现价"}
+            except Exception as e:
+                spot_cache[tk] = {"value": None, "source": None, "reason": f"现价不可用: {type(e).__name__}"}
+        spot_info = dict(spot_cache[tk])
+        spot = spot_info["value"]
         # ── 2. dealer GEX heatmap ──
         hm, snap = None, None
         if h["enabled"]:
             try:
-                snap = heatmap_fn(a["ticker"], a["expiry"]) if hm_two_args else heatmap_fn(a["ticker"])
-                hm = heatmap.features(snap, right=a["right"], strike=a["strike"], expiry=a["expiry"],
+                snap = heatmap_fn(tk, a["expiry"]) if hm_two_args else heatmap_fn(tk)
+                if not spot and snap.get("spot"):
+                    spot, spot_info = snap["spot"], {"value": snap["spot"], "source": "heatmap"}
+                hm = heatmap.features(snap, right=a["right"], strike=a["strike"], expiry=a["expiry"], spot=spot,
                                       window_pct=h["window_pct"], thick_ratio=h["thick_ratio"], spring_pct=h["spring_pct"])
             except Exception as e:
                 hm = {"ok": False, "reason": f"heatmap 不可用: {type(e).__name__}"}
         row["heatmap"] = hm
+        row["spot"] = spot_info
         # ── 4. ANCHOR inputs (recorded regardless of outcome) ──
-        row["remaining"] = anchor.remaining(snap, a["right"], a["dte"], now_et, cfg["exit"], acfg, expiry=a["expiry"])
+        row["remaining"] = anchor.remaining(snap, a["right"], a["dte"], now_et, cfg["exit"], acfg, expiry=a["expiry"], spot=spot)
         try:
             row["style"] = ta.style(bars_fn(a["ticker"]), a["right"], now_et.date())
         except Exception as e:
@@ -150,7 +165,7 @@ def mark(cfg: dict, ledger: Ledger, now_et: datetime, *, quote_fn=quotes.snapsho
 
 
 def run_once(cfg: dict, state_dir: Path, *, now: datetime | None = None, force: bool = False,
-             read_fn=None, quote_fn=quotes.snapshot, heatmap_fn=None, bars_fn=None) -> dict:
+             read_fn=None, quote_fn=quotes.snapshot, heatmap_fn=None, bars_fn=None, spot_fn=quotes.spot) -> dict:
     state_dir.mkdir(parents=True, exist_ok=True)
     now = now or datetime.now(timezone.utc)
     now_et = now.astimezone(ET)
@@ -161,7 +176,7 @@ def run_once(cfg: dict, state_dir: Path, *, now: datetime | None = None, force: 
     if active:
         try:
             decisions = evaluate(new, cfg, ledger, state_dir, now_et, quote_fn=quote_fn, heatmap_fn=heatmap_fn,
-                                 bars_fn=bars_fn, now_ts=now.timestamp())
+                                 bars_fn=bars_fn, spot_fn=spot_fn, now_ts=now.timestamp())
             closed = mark(cfg, ledger, now_et, quote_fn=quote_fn)
         except Exception as e:
             err = f"{type(e).__name__}: {str(e)[:200]}"

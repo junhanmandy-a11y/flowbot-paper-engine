@@ -69,6 +69,7 @@ def decision_row(d: dict) -> dict:
             "price": d.get("price"), "qty": d.get("qty"),
             "heatmap": hm.get("label") if hm.get("ok") else (hm.get("reason") if hm else None),
             "heatmap_score": hm.get("score") if hm.get("ok") else None,
+            "spot": (d.get("spot") or {}).get("value"), "spot_source": (d.get("spot") or {}).get("source"),
             "trend_state": d.get("trend_state"), "exec_state": d.get("exec_state"), "permission": d.get("permission"),
             "aligned": d.get("aligned"), "f1": (d.get("f1") or {}).get("below_avg"),
             "quote": d.get("quote") if isinstance(d.get("quote"), dict) else None}
@@ -103,7 +104,7 @@ def build_state(cfg: dict, state_dir: Path, decisions_limit: int = 200) -> dict:
         "now_et": now_et.isoformat(timespec="seconds"), "rth": market_days.in_rth(now_et),
         "trading_day": market_days.is_trading_day(now_et.date()), "close_hhmm": market_days.close_hhmm(now_et.date()),
         "state_dir": str(state_dir),
-        "sources": {"feed": config.FEED_SOURCE, "quotes": config.QUOTE_SOURCE, "heatmap": config.HEATMAP_SOURCE, "bars": config.BARS_SOURCE},
+        "sources": {"feed": config.FEED_SOURCE, "quotes": config.QUOTE_SOURCE, "spot": config.SPOT_SOURCE, "heatmap": config.HEATMAP_SOURCE, "bars": config.BARS_SOURCE},
         "last_run_utc": wm.get("last_run_utc"), "last_alert_utc": wm.get("last_ts_utc"),
         "summary": {"starting_cash": lg.d["starting_cash"], "cash": round(lg.d["cash"], 2), "equity": round(eq, 2),
                     "ret": eq / lg.d["starting_cash"] - 1, "open": len(lg.open), **_stats(lg.closed)},
@@ -196,7 +197,7 @@ def serve(cfg: dict, state_dir: Path, host: str = "127.0.0.1", port: int = 8787)
 def main(cfg: dict, state_dir: Path, host: str, port: int):
     srv = serve(cfg, state_dir, host, port)
     print(f"flowbot dashboard  http://{host}:{srv.server_port}/   state={state_dir}  "
-          f"sources feed={config.FEED_SOURCE} quotes={config.QUOTE_SOURCE} heatmap={config.HEATMAP_SOURCE} bars={config.BARS_SOURCE}", flush=True)
+          f"sources feed={config.FEED_SOURCE} quotes={config.QUOTE_SOURCE} spot={config.SPOT_SOURCE} heatmap={config.HEATMAP_SOURCE} bars={config.BARS_SOURCE}", flush=True)
     try:
         srv.serve_forever()
     except KeyboardInterrupt:

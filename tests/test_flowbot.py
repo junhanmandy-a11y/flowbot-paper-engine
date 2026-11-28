@@ -62,6 +62,18 @@ class QuoteTest(unittest.TestCase):
         self.assertEqual(quotes.occ("US.SPXW261021P7715000"), "SPXW261021P07715000")
         self.assertEqual(quotes.option_code("ARM", "C", 277.5, "2026-10-02"), "US.ARM261002C277500")
 
+    def test_file_spot_formats(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp) / "spots.json"
+            p.write_text(json.dumps({"MU": 931.0, "AMD": {"last": 236.0}, "TSLA": {"bid": 411.9, "ask": 412.1}, "X": {}}))
+            self.assertEqual(quotes.file_spot("MU", p), 931.0)
+            self.assertEqual(quotes.file_spot("AMD", p), 236.0)
+            self.assertEqual(quotes.file_spot("TSLA", p), 412.0)
+            self.assertIsNone(quotes.file_spot("X", p))
+            self.assertIsNone(quotes.file_spot("NOPE", p))
+            with self.assertRaises(RuntimeError):
+                quotes.file_spot("MU", Path(tmp) / "missing.json")
+
     def test_file_source_accepts_futu_or_occ_keys(self):
         with tempfile.TemporaryDirectory() as tmp:
             p = Path(tmp) / "quotes.json"
@@ -268,6 +280,27 @@ class EngineTest(unittest.TestCase):
             self.assertEqual([(o["stage"], o["action"]) for o in out], [("heatmap", "REJECT"), ("filter", "REJECT")])
             self.assertEqual(out[1]["reason"], "同合约已做过")
 
+    def test_independent_spot_overrides_heatmap_spot(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            sd, lg = Path(tmp), Ledger(Path(tmp), 25_000)
+            now = datetime(2026, 10, 15, 11, 0, tzinfo=ET)
+            cliff = {"spot": 100.0, "cells": [{"strike": 102, "expiration": "2026-10-23", "gex": 5e6}, {"strike": 110, "expiration": "2026-10-23", "gex": -3e6}]}
+            # heatmap says spot 100 (positive node above -> unordered); an independent spot of 104 puts it just below -> springboard
+            out = engine.evaluate([alert(expiry="2026-10-23", dte=8)], CFG, lg, sd, now, quote_fn=Q(12.4, 12.6),
+                                  heatmap_fn=lambda tk: cliff, bars_fn=lambda tk: BARS, spot_fn=lambda tk: 104.0)
+            self.assertEqual(out[0]["spot"], {"value": 104.0, "source": config.SPOT_SOURCE})
+            self.assertEqual((out[0]["heatmap"]["spot"], out[0]["heatmap"]["structure"]), (104.0, "跳板"))
+            # spot source failing -> fall back to the heatmap's own spot, and say so
+            out = engine.evaluate([alert(event_id="e2", expiry="2026-10-23", dte=8, strike=940.0)], CFG, lg, sd, now, quote_fn=Q(12.4, 12.6),
+                                  heatmap_fn=lambda tk: cliff, bars_fn=lambda tk: BARS, spot_fn=lambda tk: (_ for _ in ()).throw(RuntimeError("down")))
+            self.assertEqual(out[0]["spot"], {"value": 100.0, "source": "heatmap"})
+            self.assertEqual(out[0]["heatmap"]["structure"], "无序")
+            # no spot anywhere -> heatmap unusable, decision still logged
+            out = engine.evaluate([alert(event_id="e3", strike=950.0)], CFG, lg, sd, now, quote_fn=Q(12.4, 12.6),
+                                  heatmap_fn=lambda tk: {"spot": None, "cells": []}, bars_fn=lambda tk: BARS, spot_fn=lambda tk: None)
+            self.assertFalse(out[0]["heatmap"]["ok"])
+            self.assertEqual(out[0]["spot"]["reason"], "无现价")
+
     def test_f1_shadow_capacity_tracking(self):
         with tempfile.TemporaryDirectory() as tmp:
             sd, lg = Path(tmp), Ledger(Path(tmp), 25_000)
@@ -298,9 +331,10 @@ class OfflineDemoTest(unittest.TestCase):
             qf = lambda codes: quotes.file_snapshot(codes, sd / "quotes.json")
             hf = lambda tk: heatmap.file_snapshot(tk, sd / "heatmap")
             bf = lambda tk: json.loads((sd / "daily_bars" / f"{tk}.json").read_text())
+            sf = lambda tk: quotes.file_spot(tk, sd / "spots.json")
             run = lambda hhmm, q: (shutil.copy(ROOT / "examples" / f"quotes_{q}.json", sd / "quotes.json"),
                                    engine.run_once(cfg, sd, now=datetime.fromisoformat(f"2026-10-15T{hhmm}:00-04:00"), force=True,
-                                                   read_fn=rd, quote_fn=qf, heatmap_fn=hf, bars_fn=bf))[1]
+                                                   read_fn=rd, quote_fn=qf, heatmap_fn=hf, bars_fn=bf, spot_fn=sf))[1]
             r0 = run("10:50", "t0")
             self.assertIsNone(r0["error"])
             self.assertEqual(r0["new_alerts"], 8)
@@ -310,6 +344,7 @@ class OfflineDemoTest(unittest.TestCase):
             self.assertEqual(by_key["MU|C|935|2026-10-19"]["heatmap"]["structure"], "跳板")
             self.assertEqual(by_key["AMD|C|240|2026-11-20"]["heatmap"]["structure"], "悬崖")
             self.assertEqual(by_key["TSLA|P|400|2026-10-31"]["stage"], "execution")
+            self.assertEqual(by_key["AMD|C|240|2026-11-20"]["spot"], {"value": 236.0, "source": config.SPOT_SOURCE})
             r1 = run("10:55", "t1")
             self.assertEqual((r1["new_alerts"], r1["closed"]), (0, []))
             r2 = run("11:00", "t2")

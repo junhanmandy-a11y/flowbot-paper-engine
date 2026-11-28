@@ -170,6 +170,18 @@ class IbkrTest(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             ibkr.snapshot_quotes(["US.MU261231C650000"], cli=self.cli)
 
+    def test_spot_price_from_stock_snapshot(self):
+        self.assertEqual(ibkr.spot_price("MU", cli=self.cli), 645.52)
+        self.assertEqual(quotes.file_spot.__name__, "file_spot")                          # dispatch table sanity
+        self.assertIs(quotes.SPOT_SOURCES["ibkr"], quotes.ibkr_spot)
+
+    def test_cli_spot_through_ibkr_source(self):
+        env = {**os.environ, "FLOWBOT_QUOTES": "ibkr", "IBKR_BASE_URL": self.base, "FLOWBOT_STATE": self.tmp.name}
+        env.pop("FLOWBOT_SPOT", None)                                                     # defaults to the quote source
+        r = subprocess.run([sys.executable, "-m", "flowbot", "spot", "mu"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("MU  spot 645.52  source=ibkr", r.stdout)
+
     def test_daily_bars(self):
         bars = ibkr.daily_bars("MU", cli=self.cli)
         self.assertEqual([b["date"] for b in bars], ["2025-12-02", "2025-12-01"])

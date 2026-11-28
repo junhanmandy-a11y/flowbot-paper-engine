@@ -69,7 +69,7 @@ F1 标签 = 实时 ask 低于告警 AVG。
 ## 快速开始
 
 ```bash
-# 1. 单元测试（49 个，纯标准库）
+# 1. 单元测试（53 个，纯标准库）
 python3 -m unittest discover -s tests -v
 
 # 2. 离线端到端演示：8 条告警 -> 5 层漏斗 -> 2 笔开仓 -> 硬止损 + 追踪止盈 -> 报表 / ANCHOR / F1
@@ -122,6 +122,7 @@ python3 -m flowbot anchor --since 2026-10-01                          # ANCHOR �
 python3 -m flowbot replay examples/state/inbox/2026-10-15.json        # 离线回放消息 JSON，看硬筛选漏斗通过率
 python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影子账本 vs 主账本
 python3 -m flowbot quote MU C 650 2026-12-18                          # 用当前配置的数据源拉一张合约的实时盘口
+python3 -m flowbot spot MU                                            # 标的现价
 python3 -m flowbot web --port 8787                                    # 本地 Web 面板
 python3 -m flowbot gex MU --expiry 2026-12-18                        # 构建 / 查看某标的的 Dealer GEX 热力图
 ```
@@ -138,6 +139,7 @@ python3 -m flowbot gex MU --expiry 2026-12-18                        # 构建 / 
 | `FLOWBOT_FEED` | `file` / `discord-cli` | `file` | `file`：读 `STATE/inbox/*.json`（Discord 导出格式的消息或消息列表） |
 | `FLOWBOT_QUOTES` | `file` / `ibkr` / `futu` | `file` | `file`：读 `STATE/quotes.json`；`ibkr`：IBKR Client Portal Gateway 实时盘口（见下节）；`futu`：本地 Futu OpenD（需 `FUTU_PY` 指向装了 futu-api 的解释器） |
 | `FLOWBOT_HEATMAP` | `file` / `ibkr` / `yhs` | `file` | `file`：读 `STATE/heatmap/<TICKER>.json`；`ibkr`：用 IBKR 期权链自算 Dealer GEX（见下节）；`yhs`：`GEX_CLIENT_DIR` 中的 `yhs_client` |
+| `FLOWBOT_SPOT` | `file` / `ibkr` / `futu` | 同 `FLOWBOT_QUOTES` | 标的现价：`file` 读 `STATE/spots.json`；`ibkr` 股票快照 `last`（缺失取 bid/ask 中值）。热力图快照里的 spot 只作回退 |
 | `FLOWBOT_BARS` | `file` / `ibkr` / `yhs` | `file` | `file`：读 `STATE/daily_bars/<TICKER>.json`；`ibkr`：IBKR 日线历史（按天缓存） |
 | `IBKR_BASE_URL` | URL | `https://localhost:5000/v1/api` | Client Portal Gateway 的 REST 根路径 |
 | `IBKR_VERIFY_SSL` | `0` / `1` | `0` | 网关用自签名证书，默认不校验 |
@@ -145,6 +147,9 @@ python3 -m flowbot gex MU --expiry 2026-12-18                        # 构建 / 
 文件格式见 `examples/`：
 
 ```jsonc
+// spots.json —— 标的现价（file 模式）
+{"MU": 931.0, "AMD": {"last": 236.0, "bid": 235.9, "ask": 236.1}}
+
 // quotes.json —— 键可用 Futu 代码或 OCC 代码
 {"US.MU261019C935000": {"bid": 12.4, "ask": 12.6}, "NVDA261120C00180000": {"bid": 6.0, "ask": 6.2}}
 
@@ -172,8 +177,10 @@ python3 -m flowbot gex MU --expiry 2026-12-18                        # 构建 / 
 3. 验证连通性，再切换数据源：
 
    ```bash
-   export FLOWBOT_QUOTES=ibkr FLOWBOT_BARS=ibkr
+   export FLOWBOT_QUOTES=ibkr FLOWBOT_HEATMAP=ibkr FLOWBOT_BARS=ibkr   # FLOWBOT_SPOT 默认跟随 FLOWBOT_QUOTES
+   python3 -m flowbot spot MU
    python3 -m flowbot quote MU C 650 2026-12-18
+   python3 -m flowbot gex MU --expiry 2026-12-18
    python3 -m flowbot run-once
    ```
 
@@ -206,7 +213,7 @@ MU  spot 645.52  generated 2026-11-28T06:10:11+00:00  source=ibkr-chain  cells 1
        ...
 ```
 
-> 字段码 `7309`（gamma）、`7638`（持仓量）、`7089`（期权成交量）取自 Client Portal API 字段表，请在真实网关上用 `flowbot gex` 核对一次输出量级。
+> 字段码：`7309` = Gamma，`7638` = Open Interest，`7089` = 期权成交量（Client Portal API 字段表，已核对）。
 > 冷缓存首次构建一个标的约需 `到期月数 × 24` 次 `/secdef/info` 请求（通常 1–2 分钟），之后只打快照端点。
 
 实现细节：
@@ -230,7 +237,7 @@ MU  spot 645.52  generated 2026-11-28T06:10:11+00:00  source=ibkr-chain  cells 1
 | 文件 | 内容 |
 |---|---|
 | `alerts.jsonl` | 解析后的每条告警 |
-| `decisions.jsonl` | 每条告警在哪一层通过 / 被拒、报价、热力图特征、日线风格、ANCHOR 三列 |
+| `decisions.jsonl` | 每条告警在哪一层通过 / 被拒、报价、标的现价及来源、热力图特征、日线风格、ANCHOR 三列 |
 | `ledger.json` / `events.jsonl` | 模拟账户快照（原子写入）与 OPEN / CLOSE 生命周期事件 |
 | `f1_shadow/` | 容量被拒告警的影子账本（同上结构） |
 | `feed_watermark.json` | 告警增量水位线与去重 ID |
@@ -251,7 +258,7 @@ flowbot/
 ├── ta.py            # 日线风格打分（严格只用昨日及以前收盘价）
 ├── paper.py         # 模拟账本（ledger.json & events.jsonl）
 ├── feed.py          # 告警解析、inbox / discord-cli 读取器、水位线去重
-├── quotes.py        # 只读盘口适配器（file / IBKR / Futu OpenD）、OCC 编码
+├── quotes.py        # 只读盘口与标的现价适配器（file / IBKR / Futu OpenD）、OCC 编码
 ├── ibkr.py          # IBKR Client Portal Gateway REST 适配器（合约解析缓存、快照、日线、期权链自算 GEX）
 └── market_days.py   # NYSE 交易日历、半天市强平截断
 examples/

@@ -137,7 +137,7 @@
   function renderMeta(s) {
     const live = s.rth ? '<span class="chip live">● 交易时段</span>' : `<span class="chip off">○ ${s.trading_day ? '非交易时段' : '休市日'}</span>`;
     $('#meta').innerHTML = `${live}<span>ET ${esc(et(s.now_et))}</span><span>收盘 ${esc(s.close_hhmm)}</span>` +
-      `<span>数据源 feed=${esc(s.sources.feed)} · quotes=${esc(s.sources.quotes)} · heatmap=${esc(s.sources.heatmap)} · bars=${esc(s.sources.bars)}</span>` +
+      `<span>数据源 feed=${esc(s.sources.feed)} · quotes=${esc(s.sources.quotes)} · spot=${esc(s.sources.spot || s.sources.quotes)} · heatmap=${esc(s.sources.heatmap)} · bars=${esc(s.sources.bars)}</span>` +
       `<span>上次运行 ${esc(s.last_run_utc ? et(s.last_run_utc) : '–')}</span>`;
     $('#foot').textContent = `flowbot ${s.version} · state ${s.state_dir} · 仅模拟盘，不存在任何下单接口 · 页面生成 ${et(s.generated_at)}`;
   }
@@ -241,6 +241,7 @@
       { h: '阶段', f: (d) => `<span class="tag ${esc(d.stage)}">${esc(d.stage)}</span>` },
       { h: '结果', f: (d) => d.action === 'OPEN' ? `<span class="up">OPEN ${d.qty}x @ ${num(d.price)}</span>` : `<span class="muted">${esc(d.reason || '')}</span>` },
       { h: '盘口', f: (d) => d.quote ? `${num(d.quote.bid)} / ${num(d.quote.ask)}` : '<span class="muted">–</span>' },
+      { h: '现价', f: (d) => d.spot == null ? '<span class="muted">–</span>' : `${num(d.spot)} <span class="muted">${esc(d.spot_source || '')}</span>` },
       { h: 'GEX 热力图', f: (d) => `<span class="muted">${esc(d.heatmap || '—')}</span>${d.heatmap_score != null ? ` <span class="tag">${d.heatmap_score}</span>` : ''}` },
       { h: 'ANCHOR', f: (d) => d.exec_state ? `${esc(d.trend_state || '–')} / ${esc(d.exec_state)} / ${esc(d.permission || '–')}` : '–' },
       { h: 'F1', f: (d) => d.f1 == null ? '–' : (d.f1 ? '✓ ask<avg' : 'ask≥avg') },

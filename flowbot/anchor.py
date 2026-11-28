@@ -45,14 +45,15 @@ def daily_trend(style: dict | None) -> str | None:
 
 
 def remaining(snap: dict | None, right: str, dte: int, now_et: datetime, ex: dict, a: dict,
-              expiry: str | None = None) -> dict:
-    """Spatial room to the nearest positive GEX wall ahead, and remaining holding time."""
+              expiry: str | None = None, spot: float | None = None) -> dict:
+    """Spatial room to the nearest positive GEX wall ahead, and remaining holding time.
+    `spot` (independent quote) takes precedence over the heatmap snapshot's own spot."""
     close = now_et.replace(hour=16, minute=0, second=0, microsecond=0)
     minutes_left = max(0, int((close - now_et).total_seconds() // 60))
     hold_days = max(0, min(ex["max_hold_days"], dte - ex["exit_dte"]))
     out = {"minutes_left": minutes_left, "hold_days_left": hold_days, "target": None, "room_pct": None, "ok": True, "why": None}
-    spot = (snap or {}).get("spot")
-    if spot:
+    spot = spot or (snap or {}).get("spot")
+    if spot and snap:
         cells = snap.get("cells") or []
         agg = heatmap.per_strike(cells, expiry) or heatmap.per_strike(cells, None)
         win = {k: v for k, v in agg.items() if abs(k / spot - 1) <= a["window_pct"]}

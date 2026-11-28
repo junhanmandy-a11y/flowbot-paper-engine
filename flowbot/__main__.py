@@ -5,6 +5,7 @@
   python3 -m flowbot report                           equity, positions, win rate, gate attribution
   python3 -m flowbot replay MSGS.json                 offline hard-filter funnel on a message dump
   python3 -m flowbot quote MU C 650 2026-12-18        fetch one live quote through the configured source
+  python3 -m flowbot spot MU                          underlying spot through the configured source
   python3 -m flowbot web [--host H] [--port 8787]      local web dashboard
   python3 -m flowbot gex MU [--expiry 2026-12-18]     build / show the dealer GEX heatmap for a ticker
   python3 -m flowbot anchor [--since YYYY-MM-DD]      ANCHOR (trend / exec / permission) cross-tab
@@ -150,6 +151,14 @@ def cmd_gex(cfg: dict, sd: Path, ticker: str, expiry: str | None, right: str, st
     return "\n".join(out)
 
 
+def cmd_spot(ticker: str) -> str:
+    try:
+        v = quotes.spot(ticker.upper())
+    except Exception as e:
+        return f"{ticker.upper()}: 现价不可用 (source={config.SPOT_SOURCE}) — {type(e).__name__}: {e}"
+    return f"{ticker.upper()}  spot {v}  source={config.SPOT_SOURCE}" if v else f"{ticker.upper()}: 无现价 (source={config.SPOT_SOURCE})"
+
+
 def _parse_now(s: str | None) -> datetime | None:
     if not s:
         return None
@@ -177,6 +186,8 @@ def main(argv=None):
     gp = sub.add_parser("gex")
     gp.add_argument("ticker"); gp.add_argument("--expiry"); gp.add_argument("--right", default="C", choices=["C", "P"])
     gp.add_argument("--strike", type=float); gp.add_argument("--fresh", action="store_true", help="ignore the cache")
+    sp = sub.add_parser("spot")
+    sp.add_argument("ticker")
     qp = sub.add_parser("quote")
     qp.add_argument("ticker"); qp.add_argument("right", choices=["C", "P", "c", "p"]); qp.add_argument("strike", type=float); qp.add_argument("expiry")
     args = ap.parse_args(argv)
@@ -193,6 +204,8 @@ def main(argv=None):
         print(cmd_replay(cfg, args.msgs))
     elif args.cmd == "quote":
         print(cmd_quote(args.ticker, args.right, args.strike, args.expiry))
+    elif args.cmd == "spot":
+        print(cmd_spot(args.ticker))
     elif args.cmd == "gex":
         print(cmd_gex(cfg, sd, args.ticker, args.expiry, args.right, args.strike, args.fresh))
     elif args.cmd == "web":

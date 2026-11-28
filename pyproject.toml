@@ -16,3 +16,6 @@ flowbot = "flowbot.__main__:main"
 
 [tool.setuptools]
 packages = ["flowbot"]
+
+[tool.setuptools.package-data]
+flowbot = ["static/*.html"]

@@ -69,11 +69,14 @@ F1 标签 = 实时 ask 低于告警 AVG。
 ## 快速开始
 
 ```bash
-# 1. 单元测试（39 个，纯标准库）
+# 1. 单元测试（44 个，纯标准库）
 python3 -m unittest discover -s tests -v
 
 # 2. 离线端到端演示：8 条告警 -> 5 层漏斗 -> 2 笔开仓 -> 硬止损 + 追踪止盈 -> 报表 / ANCHOR / F1
 bash examples/demo.sh
+
+# 3. 打开 Web 面板查看演示结果（http://127.0.0.1:8787）
+FLOWBOT_STATE=$PWD/examples/state python3 -m flowbot web
 ```
 
 演示输出节选：
@@ -91,6 +94,24 @@ bash examples/demo.sh
   CLOSE NVDA|C|180|2026-11-20 @ 8.0  +29.0%  $+360  trailing_stop
 ```
 
+### Web 面板（`flowbot/web.py` + `flowbot/static/index.html`）
+
+```bash
+python3 -m flowbot web --host 127.0.0.1 --port 8787
+```
+
+零依赖的本地单页面板，直接读取状态目录，每 30 秒自动刷新，支持深浅色：
+
+* **账户概览**：净值、总收益、现金、已平仓数、胜率、盈亏比、F1 影子账本规模；
+* **已实现净值曲线**（悬停查看每笔平仓）与 **5 层漏斗**（各闸门通过数、拒绝原因、GEX 结构分布）；
+* **当前持仓**（成本 / 最新 bid / 峰值 / 浮动收益 / 止损确认计数）、**已平仓交易**；
+* **决策记录**：每条告警在哪一层通过或被拒，附盘口、热力图标签、ANCHOR 三列与 F1 标签，可按阶段过滤、全文搜索；
+* **ANCHOR 交叉表**、**F1 影子账本对照**、**当前生效参数**；
+* 「运行一轮」按钮触发一次 `run-once`（非交易时段自动带 `--force`），并显示本轮输出。
+
+JSON API：`GET /api/state`、`GET /api/decisions?stage=&q=&limit=`、`POST /api/run-once?force=1`、`GET /api/health`。
+默认只监听本机回环地址；若要局域网访问请自行加反向代理与鉴权，面板本身没有登录。
+
 ### CLI
 
 ```bash
@@ -101,6 +122,7 @@ python3 -m flowbot anchor --since 2026-10-01                          # ANCHOR �
 python3 -m flowbot replay examples/state/inbox/2026-10-15.json        # 离线回放消息 JSON，看硬筛选漏斗通过率
 python3 -m flowbot.f1_shadow --since 2026-10-01                       # F1 影子账本 vs 主账本
 python3 -m flowbot quote MU C 650 2026-12-18                          # 用当前配置的数据源拉一张合约的实时盘口
+python3 -m flowbot web --port 8787                                    # 本地 Web 面板
 ```
 
 `--now` 用于确定性回放（无时区偏移时按 ET 解释）；`--force` 允许在非交易时段评估。
@@ -184,7 +206,8 @@ python3 -m flowbot quote MU C 650 2026-12-18                          # 用当�
 
 ```text
 flowbot/
-├── __main__.py      # CLI (run-once / loop / report / anchor / replay)
+├── __main__.py      # CLI (run-once / loop / report / anchor / replay / quote / web)
+├── web.py           # 本地 Web 面板：状态聚合 + JSON API + 单页前端 (static/index.html)
 ├── config.py        # 5 层漏斗默认参数、数据源选择、环境变量
 ├── engine.py        # 单轮流水线 evaluate() 与盯市出场 mark()
 ├── strategy.py      # 纯函数：硬筛选、执行闸门、仓位、止盈止损、防插针确认
@@ -204,7 +227,8 @@ examples/
 └── state/           # inbox / heatmap / daily_bars / config.json 示例
 tests/
 ├── test_flowbot.py  # 策略 / 引擎 / 离线端到端
-└── test_ibkr.py     # IBKR 适配器（本地 mock 网关）
+├── test_ibkr.py     # IBKR 适配器（本地 mock 网关）
+└── test_web.py      # Web 面板状态聚合与 HTTP API
 ```
 
 ## License

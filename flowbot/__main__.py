@@ -5,6 +5,7 @@
   python3 -m flowbot report                           equity, positions, win rate, gate attribution
   python3 -m flowbot replay MSGS.json                 offline hard-filter funnel on a message dump
   python3 -m flowbot quote MU C 650 2026-12-18        fetch one live quote through the configured source
+  python3 -m flowbot web [--host H] [--port 8787]      local web dashboard
   python3 -m flowbot anchor [--since YYYY-MM-DD]      ANCHOR (trend / exec / permission) cross-tab
   python3 -m flowbot.f1_shadow [--since YYYY-MM-DD]   F1 shadow ledger vs main ledger
 """
@@ -145,6 +146,9 @@ def main(argv=None):
     an.add_argument("--since", default="2000-01-01")
     rp = sub.add_parser("replay")
     rp.add_argument("msgs")
+    wp = sub.add_parser("web")
+    wp.add_argument("--host", default="127.0.0.1")
+    wp.add_argument("--port", type=int, default=8787)
     qp = sub.add_parser("quote")
     qp.add_argument("ticker"); qp.add_argument("right", choices=["C", "P", "c", "p"]); qp.add_argument("strike", type=float); qp.add_argument("expiry")
     args = ap.parse_args(argv)
@@ -161,6 +165,9 @@ def main(argv=None):
         print(cmd_replay(cfg, args.msgs))
     elif args.cmd == "quote":
         print(cmd_quote(args.ticker, args.right, args.strike, args.expiry))
+    elif args.cmd == "web":
+        from . import web
+        web.main(cfg, sd, args.host, args.port)
     elif args.cmd == "loop":
         interval = max(60, args.interval)
         while True:
